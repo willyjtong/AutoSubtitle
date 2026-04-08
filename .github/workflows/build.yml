@@ -1,0 +1,158 @@
+name: Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. v1.0.0)"
+        required: true
+        default: "v0.1.0"
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform_label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform_label: macOS
+            artifact_name: AutoSubtitle-macOS.tar.gz
+          - os: windows-latest
+            platform_label: Windows
+            artifact_name: AutoSubtitle-Windows.zip
+          - os: ubuntu-22.04
+            platform_label: Linux
+            artifact_name: AutoSubtitle-Linux.tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache pip dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-${{ hashFiles('pyproject.toml') }}
+          restore-keys: ${{ runner.os }}-pip-
+
+      # ── System dependencies ──────────────────────────────────────────────────
+
+      - name: Install system dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            libxcb-xinerama0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-render-util0 \
+            libxkbcommon-x11-0 \
+            patchelf
+
+      - name: Install system dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
+
+      # ── Python dependencies ──────────────────────────────────────────────────
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          pip install --upgrade pip
+          pip install \
+            "faster-whisper>=1.1.0" \
+            "PyQt6>=6.6.0" \
+            "anthropic>=0.40.0" \
+            "pysrt>=1.1.2" \
+            "keyring>=24.0.0" \
+            "sqlalchemy>=2.0.0" \
+            "python-dotenv>=1.0.0" \
+            "httpx>=0.27.0" \
+            "openai>=1.30.0" \
+            "argostranslate>=1.9.0" \
+            "truststore>=0.9.0" \
+            pyinstaller
+
+      - name: Install package
+        run: pip install -e .
+
+      # ── Build ────────────────────────────────────────────────────────────────
+
+      - name: Build with PyInstaller
+        run: pyinstaller autosubtitle.spec --noconfirm
+
+      # ── Package ──────────────────────────────────────────────────────────────
+
+      - name: Package (macOS → tar.gz)
+        if: runner.os == 'macOS'
+        run: tar -czf AutoSubtitle-macOS.tar.gz -C dist AutoSubtitle.app
+
+      - name: Package (Windows → ZIP)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/AutoSubtitle -DestinationPath AutoSubtitle-Windows.zip
+
+      - name: Package (Linux → tar.gz)
+        if: runner.os == 'Linux'
+        run: tar -czf AutoSubtitle-Linux.tar.gz -C dist AutoSubtitle
+
+      # ── Upload ───────────────────────────────────────────────────────────────
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform_label }}
+          path: ${{ matrix.artifact_name }}
+          retention-days: 30
+
+  # ── Release (on tag push only) ───────────────────────────────────────────────
+
+  release:
+    name: Create Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Resolve version tag
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
+          else
+            echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: AutoSubtitle ${{ steps.version.outputs.tag }}
+          draft: true
+          generate_release_notes: true
+          files: |
+            artifacts/macOS/AutoSubtitle-macOS.tar.gz
+            artifacts/Windows/AutoSubtitle-Windows.zip
+            artifacts/Linux/AutoSubtitle-Linux.tar.gz

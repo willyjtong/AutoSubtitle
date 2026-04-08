@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autosubtitle"
+version = "0.1.0"
+description = "Auto-detect language and add Simplified Chinese subtitles to videos"
+requires-python = ">=3.11"
+
+[project.scripts]
+autosubtitle = "autosubtitle.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
